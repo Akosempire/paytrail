@@ -14,6 +14,7 @@ import { CURRENCIES, computeTotals, formatMoney, marginOf, minorToInput, toMinor
 import { COST_CATEGORIES, formatDate } from "@/lib/format";
 import { saveDocument } from "@/app/app/documents/actions";
 import { PasteList } from "@/components/paste-list";
+import { looksLikeCells, parseCells } from "@/lib/grid-paste";
 import { PostcodeField } from "@/components/postcode-field";
 import { TrackOjaPicker } from "@/components/trackoja-picker";
 import { CustomerPicker } from "@/components/customer-picker";
@@ -21,6 +22,9 @@ import { QuoteStudio, FoldRow } from "@/components/quote-studio";
 import { TERM_CHIPS, VALIDITY_CHIPS, addDaysIso, daysBetween, dueSentence, evalQty, formatAmountInput, isEmail, missingStep, qtyValue, suggestEmail, unformatAmountInput } from "@/lib/builder-core";
 
 // externalId: the TrackOja product a line came from ("Add from TrackOja")
+// on wide screens the item inputs are spreadsheet cells: no box, an outline only while typing
+const GRID_CELL = "@min-[26rem]:h-11! @min-[26rem]:rounded-none! @min-[26rem]:bg-transparent! @min-[26rem]:shadow-none! @min-[26rem]:ring-0! @min-[26rem]:hover:bg-tray/50 @min-[26rem]:focus:bg-surface! @min-[26rem]:focus:ring-2! @min-[26rem]:focus:ring-brand! @min-[26rem]:focus:relative @min-[26rem]:focus:z-10";
+const GRID_NUM = "@min-[26rem]:px-2 @2xl:px-3";
 const blankItem = () => ({ key: Math.random().toString(36).slice(2), description: "", details: "", quantity: "1", price: "", vat: "standard", externalId: null });
 const blankCost = (c = {}) => ({ key: Math.random().toString(36).slice(2), label: c.label || "", category: c.category || "other", amount: c.amount_minor ? minorToInput(c.amount_minor) : "" });
 
@@ -311,12 +315,59 @@ export function DocumentEditor({ kind, doc, items: initialItems, costs: initialC
     if (focus) setTimeout(() => focusField(`item-${items.length}-desc`), 0);
     return fresh;
   }
-  // Enter in a row: next row's description, or a new row from the last one
-  function onRowEnter(e, idx) {
-    if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return;
+  // ---- spreadsheet keys in the items grid --------------------------------------
+  // Enter: down a row in the same column (a new row from the last one); Shift+Enter: up.
+  // Tab moves across as usual. Up/Down arrows move between rows, Left/Right at the
+  // ends of a cell move between columns, Backspace in an empty row removes it.
+  const COLS = ["desc", "qty", "price"];
+  const cell = (row, col) => { const el = document.getElementById(`item-${row}-${col}`); if (el) { el.focus(); if (col !== "desc") el.select?.(); } };
+  function onCellKey(e, idx, col) {
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const el = e.currentTarget;
+    const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
+    const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+    const go = (row, c) => { e.preventDefault(); cell(row, c); };
+    // Tab goes cell to cell like a spreadsheet (skipping "+ Details" and the VAT menu); from the last cell, to the next row
+    if (e.key === "Tab") {
+      const c = COLS.indexOf(col);
+      if (!e.shiftKey && c < COLS.length - 1) return go(idx, COLS[c + 1]);
+      if (!e.shiftKey && idx < items.length - 1) return go(idx + 1, "desc");
+      if (e.shiftKey && c > 0) return go(idx, COLS[c - 1]);
+      if (e.shiftKey && idx > 0) return go(idx - 1, "price");
+      return; // first or last cell: leave the grid as normal
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (idx === items.length - 1) { addRow(false); setTimeout(() => cell(idx + 1, col), 0); } else cell(idx + 1, col);
+    } else if (e.key === "Enter" && e.shiftKey && idx > 0) go(idx - 1, col);
+    else if (e.key === "ArrowDown" && idx < items.length - 1 && (col !== "desc" || !suggestions.length)) go(idx + 1, col);
+    else if (e.key === "ArrowUp" && idx > 0 && (col !== "desc" || !suggestions.length)) go(idx - 1, col);
+    else if (e.key === "ArrowLeft" && atStart && COLS.indexOf(col) > 0) go(idx, COLS[COLS.indexOf(col) - 1]);
+    else if (e.key === "ArrowRight" && atEnd && COLS.indexOf(col) < COLS.length - 1) go(idx, COLS[COLS.indexOf(col) + 1]);
+    else if (e.key === "Backspace" && items.length > 1) {
+      const it = items[idx];
+      if (!it.description.trim() && !it.price && !it.details && ["", "1"].includes(String(it.quantity).trim()) && el.value === "") {
+        e.preventDefault(); removeItem(it, idx); setTimeout(() => cell(Math.max(0, idx - 1), col), 0);
+      }
+    }
+  }
+  // cells copied from Excel or Google Sheets fill the grid from here down
+  function onCellPaste(e, idx, col) {
+    const t = e.clipboardData?.getData("text") || "";
+    if (!looksLikeCells(t)) { if (col === "desc") onDescPaste(e); return; }
+    const rows = parseCells(t, col);
+    if (!rows.length) return;
     e.preventDefault();
-    if (idx === items.length - 1) addRow();
-    else focusField(`item-${idx + 1}-desc`);
+    setItems((list) => {
+      const next = [...list];
+      rows.forEach((r, k) => {
+        const at = idx + k;
+        if (!next[at]) next[at] = blankItem();
+        next[at] = { ...next[at], ...r, ...(r.price ? { price: formatAmountInput(r.price) } : {}) };
+      });
+      return next;
+    });
+    toast.success(`${rows.length} row${rows.length === 1 ? "" : "s"} pasted`);
   }
   function removeItem(item, idx) {
     setItems((l) => (l.length > 1 ? l.filter((x) => x.key !== item.key) : [blankItem()]));
@@ -451,25 +502,25 @@ export function DocumentEditor({ kind, doc, items: initialItems, costs: initialC
   const itemsCard = (
         <Card className="@container">
           <CardHeader title="Items" className="border-b-0 pb-1" />
-          <div className="hidden grid-cols-[minmax(0,1fr)_80px_140px_120px_36px] gap-3 border-b border-line px-5 py-2 text-[12px] font-medium text-ink-3 @2xl:grid">
-            <span>Description</span><span className="text-right">Qty</span><span className="text-right">Unit price</span><span className="text-right">Amount</span><span />
+          <div className="hidden grid-cols-[minmax(0,1fr)_48px_112px_94px_32px] @2xl:grid-cols-[minmax(0,1fr)_72px_132px_120px_40px] border-y border-line bg-subtle text-[12px] font-medium text-ink-3 @min-[26rem]:grid">
+            <span className="px-3 py-2">Description</span><span className="border-l border-line px-3 py-2 text-right">Qty</span><span className="border-l border-line px-3 py-2 text-right">Unit price</span><span className="border-l border-line px-3 py-2 text-right">Amount</span><span className="border-l border-line" />
           </div>
-          <ul className="divide-y divide-line">
+          <ul className="divide-y divide-line @min-[26rem]:border-b @min-[26rem]:border-line">
             {items.map((item, idx) => {
               const line = Math.round(qtyValue(item.quantity) * (toMinor(item.price) || 0));
               return (
-                <li key={item.key} className="grid gap-2.5 px-5 py-4 @2xl:grid-cols-[minmax(0,1fr)_80px_140px_120px_36px] @2xl:items-start @2xl:gap-3">
-                  <div className="flex flex-col gap-2">
-                    <Input id={`item-${idx}-desc`} aria-label={`Item ${idx + 1} description`} aria-invalid={flag(`item-${idx}-desc`) || undefined} list={suggestions.length ? datalistId : undefined} value={item.description} onPaste={onDescPaste} onKeyDown={(e) => onRowEnter(e, idx)} onChange={(e) => onDescChange(item, e.target.value)} placeholder="e.g. Brand identity design" className="h-11 text-[16px] sm:h-10 sm:text-sm" />
+                <li key={item.key} className="grid gap-2.5 px-5 py-4 @min-[26rem]:grid-cols-[minmax(0,1fr)_48px_112px_94px_32px] @2xl:grid-cols-[minmax(0,1fr)_72px_132px_120px_40px] @min-[26rem]:items-stretch @min-[26rem]:gap-0 @min-[26rem]:p-0">
+                  <div className="flex flex-col gap-2 @min-[26rem]:contents">
+                    <Input id={`item-${idx}-desc`} aria-label={`Item ${idx + 1} description`} aria-invalid={flag(`item-${idx}-desc`) || undefined} list={suggestions.length ? datalistId : undefined} value={item.description} onPaste={(e) => onCellPaste(e, idx, "desc")} onKeyDown={(e) => onCellKey(e, idx, "desc")} onChange={(e) => onDescChange(item, e.target.value)} placeholder="e.g. Brand identity design" className={cx("h-11 text-[16px] sm:h-10 sm:text-sm", GRID_CELL)} />
                     {item.externalId && (
-                      <span className="inline-flex items-center gap-1.5 self-start text-[12px] font-medium text-brand-ink" title="Stock is deducted in TrackOja when this invoice is fully paid">
+                      <span className="inline-flex items-center gap-1.5 self-start text-[12px] font-medium text-brand-ink @min-[26rem]:order-last @min-[26rem]:col-span-full @min-[26rem]:px-3 @min-[26rem]:pb-1.5" title="Stock is deducted in TrackOja when this invoice is fully paid">
                         <Boxes className="size-3.5" />TrackOja product
                       </span>
                     )}
                     {(item.details || detailsOpen.has(item.key))
-                      ? <Textarea id={`item-${idx}-details`} aria-label={`Item ${idx + 1} details`} rows={1} value={item.details} onChange={(e) => setItem(item.key, { details: e.target.value })} placeholder="Details shown under the item" className="min-h-9 text-[13px]" />
+                      ? <Textarea id={`item-${idx}-details`} aria-label={`Item ${idx + 1} details`} rows={1} value={item.details} onChange={(e) => setItem(item.key, { details: e.target.value })} placeholder="Details shown under the item" className="min-h-9 text-[13px] @min-[26rem]:order-last @min-[26rem]:col-span-full @min-[26rem]:mx-3 @min-[26rem]:mb-2 @min-[26rem]:w-auto" />
                       : null}
-                    {(!(item.details || detailsOpen.has(item.key)) || taxOn) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {(!(item.details || detailsOpen.has(item.key)) || taxOn) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 @min-[26rem]:order-last @min-[26rem]:col-span-full @min-[26rem]:px-3 @min-[26rem]:pb-1.5">
                     {!(item.details || detailsOpen.has(item.key)) && <button type="button" onClick={() => { setDetailsOpen((o) => new Set(o).add(item.key)); setTimeout(() => focusField(`item-${idx}-details`), 0); }} className="min-h-7 text-[12.5px] font-medium text-ink-3 hover:text-brand-ink">+ Details</button>}
                     {taxOn && <label className="inline-flex items-center gap-1.5 self-start text-[12.5px] text-ink-3">
                       {taxLabel || "VAT"}
@@ -480,24 +531,24 @@ export function DocumentEditor({ kind, doc, items: initialItems, costs: initialC
                     </label>}
                     </div>}
                   </div>
-                  <div className="grid grid-cols-[80px_1fr] gap-2.5 @2xl:contents">
-                    <div className="relative">
-                      <Input id={`item-${idx}-qty`} aria-label={`Item ${idx + 1} quantity`} inputMode="decimal" title="You can type sums like 3*8" value={item.quantity} onKeyDown={(e) => onRowEnter(e, idx)}
+                  <div className="grid grid-cols-[80px_1fr] gap-2.5 @min-[26rem]:contents">
+                    <div className="relative @min-[26rem]:border-l @min-[26rem]:border-line">
+                      <Input id={`item-${idx}-qty`} aria-label={`Item ${idx + 1} quantity`} inputMode="decimal" title="You can type sums like 3*8" value={item.quantity} onKeyDown={(e) => onCellKey(e, idx, "qty")} onPaste={(e) => onCellPaste(e, idx, "qty")}
                         onChange={(e) => setItem(item.key, { quantity: e.target.value.replace(/[^\d.+\-*/()x×÷ ]/gi, "").slice(0, 40) })}
                         onBlur={() => { const v = evalQty(item.quantity); setItem(item.key, { quantity: v != null && v > 0 ? String(v) : "1" }); }}
-                        className="h-11 text-right text-[16px] tabular sm:h-10 sm:text-sm" />
+                        className={cx("h-11 text-right text-[16px] tabular sm:h-10 sm:text-sm", GRID_CELL, GRID_NUM)} />
                       {/[+\-*/x×÷(]/i.test(item.quantity.replace(/^-/, "")) && evalQty(item.quantity) != null && <span className="pointer-events-none absolute -bottom-4 right-1 text-[11px] text-ink-3 tabular" aria-live="polite">= {evalQty(item.quantity)}</span>}
                     </div>
-                    <Input id={`item-${idx}-price`} aria-label={`Item ${idx + 1} unit price`} aria-invalid={(attempted && badIdx === idx) || undefined} inputMode="decimal" value={item.price} onKeyDown={(e) => onRowEnter(e, idx)}
+                    <Input id={`item-${idx}-price`} aria-label={`Item ${idx + 1} unit price`} aria-invalid={(attempted && badIdx === idx) || undefined} inputMode="decimal" value={item.price} onKeyDown={(e) => onCellKey(e, idx, "price")} onPaste={(e) => onCellPaste(e, idx, "price")}
                       onFocus={() => setItem(item.key, { price: unformatAmountInput(item.price) })} onBlur={() => setItem(item.key, { price: formatAmountInput(item.price) })}
-                      onChange={(e) => setItem(item.key, { price: e.target.value })} placeholder="0.00" className="h-11 text-right text-[16px] tabular sm:h-10 sm:text-sm" />
+                      onChange={(e) => setItem(item.key, { price: e.target.value })} placeholder="0.00" className={cx("@min-[26rem]:border-l @min-[26rem]:border-line", "h-11 text-right text-[16px] tabular sm:h-10 sm:text-sm", GRID_CELL, GRID_NUM)} />
                   </div>
-                  <div className="flex items-center justify-between @2xl:block @2xl:pt-2.5 @2xl:text-right">
-                    <span className="text-[13px] text-ink-3 @2xl:hidden">Amount</span>
+                  <div className="flex items-center justify-between @min-[26rem]:block @min-[26rem]:border-l @min-[26rem]:border-line @min-[26rem]:bg-subtle/60 @min-[26rem]:px-3 @min-[26rem]:pt-3 @min-[26rem]:text-right">
+                    <span className="text-[13px] text-ink-3 @min-[26rem]:hidden">Amount</span>
                     <span className="font-medium text-ink tabular">{money(line)}</span>
                   </div>
                   <button type="button" onClick={() => removeItem(item, idx)} aria-label={`Remove item ${idx + 1}${item.description ? ` (${item.description})` : ""}`}
-                    className="inline-flex size-11 items-center justify-center justify-self-end rounded-md text-ink-3 hover:bg-danger-soft hover:text-danger-ink @2xl:size-9">
+                    className="inline-flex size-11 items-center justify-center justify-self-end rounded-md text-ink-3 hover:bg-danger-soft hover:text-danger-ink @min-[26rem]:h-11 @min-[26rem]:w-full @min-[26rem]:rounded-none @min-[26rem]:border-l @min-[26rem]:border-line">
                     <Trash2 className="size-4" />
                   </button>
                 </li>
