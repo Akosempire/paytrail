@@ -2,14 +2,14 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const TABS = [["/founder", "Overview"], ["/founder/plans", "Plans & prices"], ["/founder/customers", "Customers"]];
+const TABS = [["/founder", "Overview"], ["/founder/funnel", "Sign-up funnel"], ["/founder/plans", "Plans & prices", true], ["/founder/customers", "Customers", true]];
 
-export function FounderNav() {
+export function FounderNav({ manage = false }) {
   const path = usePathname();
   return (
     <nav className="border-b border-line bg-surface" aria-label="Founder">
       <div className="mx-auto flex max-w-[1200px] gap-1 overflow-x-auto px-4 sm:px-6 lg:px-8">
-        {TABS.map(([href, label]) => {
+        {TABS.filter(([, , m]) => manage || !m).map(([href, label]) => {
           const on = href === "/founder" ? path === href : path.startsWith(href);
           return (
             <Link key={href} href={href} aria-current={on ? "page" : undefined}

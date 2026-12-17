@@ -7,6 +7,7 @@ import { cookies } from "next/headers";
 import { authEmailReady, knownCodeLength, resendSignup, startReset, startSignup } from "@/lib/auth-email";
 import { clientIp, humanCheck, isThrowawayEmail, limits } from "@/lib/guard";
 import { clearVerify, rememberVerify } from "@/lib/verify-cookie";
+import { trackStep } from "@/lib/funnel";
 
 // How many digits the emailed codes have. Usetally reads it from each code it
 // sends; when Supabase sends its own email we can't see the code, so this
@@ -29,6 +30,7 @@ export async function signIn(_prev, form) {
   const email = String(form.get("email") || "").trim().toLowerCase();
   const password = String(form.get("password") || "");
   if (!email || !password) return { error: "Enter your email and password.", email };
+  await trackStep("login_submitted");
   // bots and password guessing: the hidden field, then limits per network and per email
   const human = await humanCheck(form, { minMs: 400, turnstile: false });
   if (!human.ok) return { error: human.error, email };
@@ -37,9 +39,9 @@ export async function signIn(_prev, form) {
     ["login-ip", ip, 600, 30, "Too many sign-in attempts from your network. Wait 10 minutes and try again."],
     ["login-email", email, 600, 8, "Too many sign-in attempts for this email. Wait 10 minutes, or reset your password."],
   ]);
-  if (!lim.ok) return { error: lim.error, email };
+  if (!lim.ok) { await trackStep("login_failed", { detail: "Too many attempts" }); return { error: lim.error, email }; }
   const supabase = await createSupabaseServer();
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  const { data: signedIn, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) {
     if (/confirm/i.test(error.message)) {
       // send a fresh code and let them finish verifying right here
@@ -48,10 +50,13 @@ export async function signIn(_prev, form) {
       if (await authEmailReady()) codeLength = (await resendSignup({ email, next }).catch(() => null))?.codeLength || codeLength;
       else await supabase.auth.resend({ type: "signup", email }).catch(() => {});
       await rememberVerify({ email, next, codeLength });
+      await trackStep("needs_verify");
       return { verify: email, next, codeLength };
     }
+    await trackStep("login_failed", { detail: "Wrong email or password" });
     return { error: "That email and password don't match.", email };
   }
+  await trackStep("logged_in", { user: signedIn?.user?.id });
   redirect(safeNext(form.get("next")));
 }
 
@@ -63,21 +68,23 @@ export async function signUp(_prev, form) {
   const next = safeNext(form.get("next"), "/onboarding");
   // React clears a form after each submit; sending name and email back keeps them filled in
   const keep = { name, email };
+  await trackStep("signup_submitted");
+  const fail = async (error) => { await trackStep("signup_error", { detail: error }); return { error, ...keep }; };
   // just email and password here; setup asks for the name next
-  if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email address.", ...keep };
-  if (password.length < 8) return { error: "Use at least 8 characters for your password.", ...keep };
+  if (!/^\S+@\S+\.\S+$/.test(email)) return fail("Enter a valid email address.");
+  if (password.length < 8) return fail("Use at least 8 characters for your password.");
   const human = await humanCheck(form);
-  if (!human.ok) return { error: human.error, ...keep };
-  if (isThrowawayEmail(email)) return { error: "Use your real email address. Throwaway inboxes can't sign up.", ...keep };
+  if (!human.ok) return fail(human.error);
+  if (isThrowawayEmail(email)) return fail("Use your real email address. Throwaway inboxes can't sign up.");
   const ip = await clientIp();
   const lim = await limits([
     ["signup-ip", ip, 3600, 10, "Too many sign-ups from your network. Try again in an hour."],
     ["signup-ip-day", ip, 86400, 30, "Too many sign-ups from your network today. Try again tomorrow."],
   ]);
-  if (!lim.ok) return { error: lim.error, ...keep };
+  if (!lim.ok) return fail(lim.error);
   if (await authEmailReady()) {
     const r = await startSignup({ email, password, name, next });
-    if (r.error) return { error: r.error, ...keep };
+    if (r.error) return fail(r.error);
     await remember(r.codeLength);
     const codeLength = r.codeLength || fallbackLength();
     await rememberVerify({ email, next, codeLength });
@@ -89,8 +96,8 @@ export async function signUp(_prev, form) {
     email, password,
     options: { data: { full_name: name }, emailRedirectTo: `${siteUrl()}/auth/callback?next=${encodeURIComponent(next)}` },
   });
-  if (error) return { error: /registered/i.test(error.message) ? "An account with this email already exists. Sign in instead." : error.message, ...keep };
-  if (data.session) redirect(next);
+  if (error) return fail(/registered/i.test(error.message) ? "An account with this email already exists. Sign in instead." : error.message);
+  if (data.session) { await trackStep("account_created", { user: data.user?.id }); redirect(next); }
   await rememberVerify({ email, next, codeLength: fallbackLength() });
   return { verify: email, next, codeLength: fallbackLength() };
 }
@@ -108,8 +115,13 @@ export async function verifySignup(_prev, form) {
   const supabase = await createSupabaseServer();
   let { error } = await supabase.auth.verifyOtp({ email, token, type: "signup" });
   if (error) ({ error } = await supabase.auth.verifyOtp({ email, token, type: "email" }));
-  if (error) return { verify: email, next, codeLength, ...{ errorTitle: "Code not accepted", error: /rate|too many/i.test(error.message) ? "Too many tries. Wait a minute, then try again." : "That code is wrong or has expired. Check the latest email, or send a new code." } };
+  if (error) {
+    await trackStep("verify_error", { detail: /rate|too many/i.test(error.message) ? "Too many tries" : "Wrong or expired code" });
+    return { verify: email, next, codeLength, ...{ errorTitle: "Code not accepted", error: /rate|too many/i.test(error.message) ? "Too many tries. Wait a minute, then try again." : "That code is wrong or has expired. Check the latest email, or send a new code." } };
+  }
   await clearVerify();
+  const { data: me } = await supabase.auth.getUser();
+  await trackStep("account_created", { user: me?.user?.id });
   redirect(next);
 }
 
@@ -202,6 +214,7 @@ export async function signOut() {
 // "Continue with Google": Supabase sends the person to Google, then back to
 // /auth/callback, which signs them in. New people land in onboarding (via /app).
 export async function continueWithGoogle(next) {
+  await trackStep("google_clicked");
   const supabase = await createSupabaseServer();
   const target = safeNext(next, "/app");
   const { data, error } = await supabase.auth.signInWithOAuth({

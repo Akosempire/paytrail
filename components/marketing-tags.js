@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { adTagsAllowed, consentRequired, fbcFrom, parseAttribution } from "@/lib/attribution-core";
 import { ensurePixel, pixelTrack, readCookie, siteConfig, visitorGeo, writeCookie } from "@/lib/pixel-client";
+import { newVisitorId, trackablePath, validVisitorId } from "@/lib/funnel-core";
 
 // On public pages and the sign-up flow (never in the app, admin, or a
 // business's own customer pages):
@@ -49,11 +50,25 @@ export function MarketingTags({ pixel = false }) {
     });
   }, [path, consent, pixel]);
 
+  // sign-up funnel (Admin → Sign-up funnel): one first-party visitor ID and a
+  // page view per page, only when cookies are allowed. Nothing goes to anyone else.
+  useEffect(() => {
+    if (!(consent === "yes" || consent === "implied") || !trackablePath(path)) return;
+    try {
+      let vid = readCookie("ut_vid");
+      if (!validVisitorId(vid)) { vid = newVisitorId(() => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32); writeCookie("ut_vid", vid, 365); }
+      const utm = parseAttribution(location.href) || {};
+      const body = JSON.stringify({ path: location.pathname, referrer: document.referrer || "", utm });
+      const sent = navigator.sendBeacon?.("/api/funnel", new Blob([body], { type: "application/json" }));
+      if (!sent) fetch("/api/funnel", { method: "POST", body, headers: { "content-type": "application/json" }, keepalive: true }).catch(() => {});
+    } catch {}
+  }, [path, consent]);
+
   if (!ask || consent || !adTagsAllowed(path)) return null;
   const choose = (v) => { writeCookie("ut_consent", v, 365); setConsent(v); setAsk(false); };
   return (
     <div role="dialog" aria-label="Cookies" className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-[520px] rounded-2xl bg-surface p-4 shadow-[var(--shadow-overlay,0_20px_40px_-12px_rgba(0,0,0,.35))] ring-1 ring-line sm:bottom-5 sm:p-5">
-      <p className="text-[14px] leading-relaxed text-ink-2">We use cookies to see which ads bring people to Usetally. Is that OK? <a href="/privacy" className="font-medium text-brand-ink underline-offset-2 hover:underline">Privacy</a></p>
+      <p className="text-[14px] leading-relaxed text-ink-2">We use cookies to see which ads bring people to Usetally and where sign-up gets hard. Is that OK? <a href="/privacy" className="font-medium text-brand-ink underline-offset-2 hover:underline">Privacy</a></p>
       <div className="mt-3 flex gap-2">
         <button type="button" onClick={() => choose("no")} className="h-11 flex-1 rounded-xl text-[14px] font-semibold text-ink ring-1 ring-line-strong hover:bg-tray">No thanks</button>
         <button type="button" onClick={() => choose("yes")} className="h-11 flex-1 rounded-xl bg-brand text-[14px] font-semibold text-white hover:opacity-90">Accept</button>

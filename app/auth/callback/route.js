@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { safeNext } from "@/lib/safe-next";
 import { createSupabaseServer } from "@/lib/supabase/server";
+import { trackStep } from "@/lib/funnel";
 
 // email confirmation, password reset and invite links all land here
 export async function GET(request) {
@@ -22,6 +23,12 @@ export async function GET(request) {
   else if (tokenHash && type) ({ error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type }));
   else error = new Error("missing code");
   if (error) return NextResponse.redirect(new URL("/login?link=expired", url.origin));
+  // sign-up funnel: a brand-new account (Google or an emailed link), or a log-in
+  if (type !== "recovery" && !next.startsWith("/reset")) {
+    const { data: me } = await supabase.auth.getUser();
+    const fresh = me?.user && Date.now() - Date.parse(me.user.created_at) < 30 * 60_000;
+    if (me?.user) await trackStep(fresh ? "account_created" : "logged_in", { user: me.user.id });
+  }
   // confirmed by the email's link: the "enter your code" screen isn't needed any more
   const res = NextResponse.redirect(new URL(next, url.origin));
   res.cookies.delete("ut_verify");

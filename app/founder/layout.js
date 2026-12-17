@@ -16,15 +16,15 @@ export default async function FounderLayout({ children }) {
   return (
     <div className="min-h-dvh bg-canvas">
       <header className="sticky top-0 z-20 border-b border-line bg-surface/90 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1200px] items-center gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-[1200px] items-center gap-3 px-4 sm:gap-4 sm:px-6 lg:px-8">
           <Link href="/founder" className="flex items-center gap-2.5"><Logo withWord /><Badge tone="brand" size="sm">Founder</Badge></Link>
           <div className="flex-1" />
-          {(ctx.isPlatformAdmin || manage) && <Link href={ctx.isPlatformAdmin ? "/admin" : "/admin/businesses"} className="text-[13px] font-medium whitespace-nowrap text-ink-2 hover:text-ink">{ctx.isPlatformAdmin ? "Platform admin" : "Admin tools"}</Link>}
+          {(ctx.isPlatformAdmin || manage) && <Link href={ctx.isPlatformAdmin ? "/admin" : "/admin/businesses"} className="text-[13px] font-medium whitespace-nowrap text-ink-2 hover:text-ink"><span className="hidden sm:inline">{ctx.isPlatformAdmin ? "Platform admin" : "Admin tools"}</span><span className="sm:hidden">Admin</span></Link>}
           <ThemeToggle />
           <Link href="/app" className="inline-flex items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-ink-2 hover:text-ink"><ArrowLeft className="size-4" /><span className="hidden sm:inline">Back to app</span><span className="sm:hidden">App</span></Link>
         </div>
       </header>
-      {manage && <FounderNav />}
+      <FounderNav manage={manage} />
       <main className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
     </div>
   );
