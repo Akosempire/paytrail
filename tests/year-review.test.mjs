@@ -84,3 +84,21 @@ test("money milestones by currency, and costs only when allowed", () => {
 test("waits read like people talk", () => {
   assert.equal(Y.humanWait(1), "1 minute"); assert.equal(Y.humanWait(95), "2 hours"); assert.equal(Y.humanWait(3 * 1440), "3 days");
 });
+
+test("the jokes: treats, crowds, lines and personality", () => {
+  const t = Y.treats(3490000000, "NGN");
+  assert.equal(t[0].count, 6980); assert.equal(t[0].label, "plates of jollof"); assert.equal(t[0].priceText, "₦5,000");
+  assert.equal(t[1].count, 9); assert.equal(t[1].label, "brand-new kekes");
+  assert.equal(Y.treats(400000, "NGN").length, 0);
+  assert.equal(Y.treats(1000, "JPY")[0].label, "cups of coffee");
+  assert.match(Y.crowd(12).line, /danfo/); assert.equal(Y.crowd(12).seats, 18);
+  assert.match(Y.crowd(40).line, /BRT/); assert.match(Y.crowd(500).line, /stadium/);
+  assert.match(Y.winLine(70), /closer/); assert.match(Y.speedLine(0.5), /magician/);
+  assert.equal(Y.clockHour(23), "11pm"); assert.equal(Y.clockHour(0), "midnight"); assert.equal(Y.clockHour(9), "9am");
+  assert.match(Y.paceLine(116), /every 3 days/);
+  const s = Y.yearReview({ year: 2026, currency: "NGN", canSeeCosts: false, ...demoYearInput(2026) });
+  assert.equal(s.personality.key, "closer");
+  assert.equal(s.hours.total, s.sent);
+  assert.equal(Y.personality({ ...s, quotesSent: 0, medianDays: null, reached: 3, sent: 20, hours: { total: 20, night: 0.5, early: 0 } }).key, "night");
+  assert.equal(Y.personality({ sent: 2, quotesSent: 0, reached: 1, invoicesSent: 1, hours: { total: 2 } }).key, "builder");
+});

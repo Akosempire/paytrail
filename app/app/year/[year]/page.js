@@ -13,5 +13,5 @@ export default async function YearPage({ params }) {
   if (!Number.isInteger(year) || year < 2025 || year > new Date().getUTCFullYear()) notFound();
   const { business, member, supabase } = await requireBusiness();
   const review = await loadYearReview({ supabase, business, year, canSeeCosts: can(member, "costs.view") });
-  return <YearStory review={review} business={business.name} accent={business.brand_color || "#2E6BFF"} />;
+  return <YearStory review={review} business={business.name} />;
 }
