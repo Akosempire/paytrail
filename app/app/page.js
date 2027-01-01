@@ -13,6 +13,8 @@ import { TodoMenu } from "@/components/dashboard/todo-menu";
 import { QuickActions } from "@/components/dashboard/quick-actions";
 import { DraftsList } from "@/components/dashboard/drafts";
 import { AnnouncementBanner } from "@/components/dashboard/announcement";
+import { YearBanner } from "@/components/dashboard/year-banner";
+import { bannerSeason, reviewYear } from "@/lib/year-review-core";
 import { groupActivity, monthName, nextAction } from "@/lib/dashboard-core";
 import { ActivityFeed } from "@/components/dashboard/activity-feed";
 import { OPEN_INVOICE } from "@/lib/collect-core";
@@ -155,6 +157,7 @@ export default async function Dashboard({ searchParams }) {
         <TodoMenu items={todo} />
       </div>
 
+      {bannerSeason() && docCount > 0 && <YearBanner year={reviewYear()} />}
       {news?.[0] && <AnnouncementBanner a={news[0]} />}
 
       <QuickActions canCreate={can(member, "documents.create")} canRecord={perms.canRecord} hasUnpaid={(unpaid?.length || 0) > 0} />
